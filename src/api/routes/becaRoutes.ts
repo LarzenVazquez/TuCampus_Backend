@@ -15,6 +15,7 @@ router.get("/solicitudes/mias", becaController.mias);
 
 router.get("/solicitudes/resumen", isAdmin, becaController.resumen);
 router.get("/solicitudes", isAdmin, becaController.listar);
+router.patch("/solicitudes/:id/documentos", isAdmin, becaController.documentos);
 router.patch("/solicitudes/:id", isAdmin, becaController.revisar);
 
 export default router;

@@ -61,21 +61,47 @@ beforeEach(() => {
 });
 
 describe("RQF24 - solicitud de beca alimenticia", () => {
+  // Formulario oficial UTEQ "Solicitud de Beca Alimenticia".
   const valida = {
+    nombreCompleto: "Ana  María López Pérez",
     matricula: "2024171010",
-    telefono: "55 1234 5678",
+    domicilio: "Av. Pie de la Cuesta 2501, Col. Unidad Nacional",
+    telefono: "+52 442 123 4567",
+    edad: "19",
+    estadoCivil: "Soltero(a)",
+    genero: "Mujer",
+    trabaja: "No",
+    ingresoMensual: "$1,500",
+    actividadExtraclase: "Si",
+    viveCon: "Madre/Hnos",
+    sustentoPrincipal: "Madre",
     correo: "",
-    motivo:
-      "Mi familia tiene ingresos bajos y necesito apoyo para comer en el campus.",
+    motivo: "",
+    aceptaRequisitos: true,
   };
 
   it("valida los campos del formulario", async () => {
     const res = await request(app)
       .post("/api/becas/solicitudes")
       .set("Authorization", ALUMNO)
-      .send({ matricula: "1", telefono: "x", motivo: "corto" });
+      .send({ matricula: "1", telefono: "x" });
     expect(res.status).toBe(400);
-    expect(res.body.errors).toHaveLength(3);
+    // nombre, matrícula, domicilio, celular, edad, estado civil, género,
+    // trabaja, ingreso, actividad, vive con, sustento y aceptación.
+    expect(res.body.errors).toHaveLength(13);
+    expect(mockPrisma.solicitudBeca.create).not.toHaveBeenCalled();
+  });
+
+  it("rechaza opciones que no están en el formulario oficial", async () => {
+    const res = await request(app)
+      .post("/api/becas/solicitudes")
+      .set("Authorization", ALUMNO)
+      .send({ ...valida, estadoCivil: "Divorciado", viveCon: "Amigos" });
+    expect(res.status).toBe(400);
+    expect(res.body.errors).toEqual([
+      "Selecciona tu estado civil.",
+      "Indica con quién vives actualmente.",
+    ]);
   });
 
   it("registra la solicitud y avisa al administrador", async () => {
@@ -94,6 +120,18 @@ describe("RQF24 - solicitud de beca alimenticia", () => {
     expect(res.status).toBe(201);
     expect(res.body.solicitud.correo).toBe("alumno-1@test.mx");
     expect(mockPrisma.$queryRaw).toHaveBeenCalled();
+    // Los datos se guardan normalizados.
+    expect(mockPrisma.solicitudBeca.create.mock.calls[0][0].data).toMatchObject({
+      nombreCompleto: "Ana María López Pérez",
+      telefono: "4421234567",
+      edad: 19,
+      trabaja: false,
+      ingresoMensual: 1500,
+      actividadExtraclase: true,
+      viveCon: "Madre/Hnos",
+      sustentoPrincipal: "Madre",
+      cuatrimestre: "Enero-Abril 2027",
+    });
   });
 
   it("no permite una segunda solicitud mientras haya una pendiente", async () => {
@@ -152,6 +190,7 @@ describe("RQF24 - solicitud de beca alimenticia", () => {
       id: "s1",
       userId: "alumno-1",
       estatus: "Pendiente",
+      documentosEntregados: true,
       user: usuario,
     });
     mockPrisma.solicitudBeca.update.mockImplementation(
@@ -174,6 +213,47 @@ describe("RQF24 - solicitud de beca alimenticia", () => {
     });
     expect(res.body.solicitud.user.es_becado).toBe(true);
     expect(mockPrisma.notificacion.create).toHaveBeenCalled();
+  });
+
+  it("no se aprueba sin documentos entregados", async () => {
+    mockPrisma.solicitudBeca.findUnique.mockResolvedValue({
+      id: "s1",
+      userId: "alumno-1",
+      estatus: "Pendiente",
+      documentosEntregados: false,
+      user: { nombre: "Ana" },
+    });
+    const res = await request(app)
+      .patch("/api/becas/solicitudes/s1")
+      .set("Authorization", ADMIN)
+      .send({ decision: "Aprobada" });
+    expect(res.status).toBe(409);
+    expect(res.body.message).toMatch(/documentos/);
+    expect(mockPrisma.user.update).not.toHaveBeenCalled();
+  });
+
+  it("el administrador marca los documentos como entregados", async () => {
+    mockPrisma.solicitudBeca.findUnique.mockResolvedValue({
+      id: "s1",
+      estatus: "Pendiente",
+    });
+    mockPrisma.solicitudBeca.update.mockImplementation(async ({ data }: any) => ({
+      id: "s1",
+      ...data,
+      user: { nombre: "Ana" },
+    }));
+    const res = await request(app)
+      .patch("/api/becas/solicitudes/s1/documentos")
+      .set("Authorization", ADMIN)
+      .send({ entregados: true });
+    expect(res.status).toBe(200);
+    expect(res.body.solicitud.documentosEntregados).toBe(true);
+
+    const alumno = await request(app)
+      .patch("/api/becas/solicitudes/s1/documentos")
+      .set("Authorization", ALUMNO)
+      .send({ entregados: true });
+    expect(alumno.status).toBe(403);
   });
 
   it("una solicitud ya revisada no se puede volver a decidir", async () => {

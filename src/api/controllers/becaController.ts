@@ -5,7 +5,11 @@ import { notificarUsuario } from "../../services/notificationService";
 
 /**
  * RQF24 - Solicitud de beca alimenticia.
- *  - El alumno envía matrícula, datos de contacto y motivo.
+ *  - El alumno llena el formulario oficial de la UTEQ ("Solicitud de Beca
+ *    Alimenticia"): datos personales, situación laboral y económica, con
+ *    quién vive y su principal sustento.
+ *  - Después debe entregar documentos y fotografía según la convocatoria;
+ *    el administrador marca "documentos entregados" antes de aprobar.
  *  - Solo puede tener una solicitud "Pendiente" a la vez.
  *  - Solo el Super Administrador (rol A) aprueba o rechaza.
  *  - Al aprobar se activa es_becado; en ambos casos se notifica al alumno.
@@ -17,11 +21,58 @@ export const ESTATUS_SOLICITUD = [
   "Rechazada",
 ] as const;
 
+/** Opciones del formulario oficial (deben coincidir con el frontend). */
+export const OPCIONES_BECA = {
+  estadoCivil: ["Casado(a)", "Soltero(a)", "U. Libre"],
+  genero: ["Mujer", "Hombre"],
+  viveCon: [
+    "Padre/Madre/Hnos",
+    "Madre/Hnos",
+    "Padre/Hnos",
+    "Hermanos",
+    "Conyuge",
+    "Solo",
+    "Otras personas",
+  ],
+  sustentoPrincipal: [
+    "Padre",
+    "Madre",
+    "Hermanos",
+    "Yo mismo",
+    "Conyuge",
+    "Otras personas",
+  ],
+} as const;
+
+/** Cuatrimestre de la convocatoria vigente (BECA_CUATRIMESTRE en Render). */
+export const cuatrimestreVigente = () =>
+  (process.env.BECA_CUATRIMESTRE || "Enero-Abril 2027").trim();
+
 const RE_MATRICULA = /^[A-Za-z0-9]{5,20}$/;
-const RE_TELEFONO = /^[0-9+\-\s()]{7,20}$/;
 const RE_CORREO = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const RE_NOMBRE = /^[A-Za-zÁÉÍÓÚÜÑáéíóúüñ' .-]{5,150}$/;
 
 const texto = (v: unknown) => (typeof v === "string" ? v.trim() : "");
+const unEspacio = (v: string) => v.replace(/\s+/g, " ");
+
+/** Acepta true/false, "Si"/"Sí"/"No" o "true"/"false". */
+const siNo = (v: unknown): boolean | null => {
+  if (typeof v === "boolean") return v;
+  const t = texto(v).toLowerCase();
+  if (["si", "sí", "true"].includes(t)) return true;
+  if (["no", "false"].includes(t)) return false;
+  return null;
+};
+
+/** Celular mexicano: 10 dígitos (se aceptan espacios, guiones y prefijo +52). */
+const celular = (v: unknown): string | null => {
+  let d = texto(v).replace(/\D/g, "");
+  if (d.length === 12 && d.startsWith("52")) d = d.slice(2);
+  return /^\d{10}$/.test(d) ? d : null;
+};
+
+const opcion = <T extends readonly string[]>(lista: T, v: unknown) =>
+  (lista as readonly string[]).includes(texto(v)) ? texto(v) : null;
 const html = (v: string) =>
   v
     .replace(/&/g, "&amp;")
@@ -45,21 +96,54 @@ export const becaController = {
   /** POST /api/becas/solicitudes */
   crear: async (req: Request, res: Response): Promise<void> => {
     const userId = req.user!.id;
-    const matricula = texto(req.body?.matricula);
-    const telefono = texto(req.body?.telefono);
-    const correo = texto(req.body?.correo).toLowerCase();
-    const motivo = texto(req.body?.motivo);
+    const body = req.body ?? {};
+    const matricula = texto(body.matricula);
+    const correo = texto(body.correo).toLowerCase();
+    const motivo = texto(body.motivo);
+    const nombreCompleto = unEspacio(texto(body.nombreCompleto));
+    const domicilio = unEspacio(texto(body.domicilio));
+    const telefono = celular(body.telefono);
+    const edad = Number(body.edad);
+    const estadoCivil = opcion(OPCIONES_BECA.estadoCivil, body.estadoCivil);
+    const genero = opcion(OPCIONES_BECA.genero, body.genero);
+    const trabaja = siNo(body.trabaja);
+    const ingresoTexto = String(body.ingresoMensual ?? "").replace(/[$,\s]/g, "");
+    const ingresoMensual = ingresoTexto === "" ? NaN : Number(ingresoTexto);
+    const actividadExtraclase = siNo(body.actividadExtraclase);
+    const viveCon = opcion(OPCIONES_BECA.viveCon, body.viveCon);
+    const sustentoPrincipal = opcion(
+      OPCIONES_BECA.sustentoPrincipal,
+      body.sustentoPrincipal,
+    );
 
     const errores: string[] = [];
+    if (!RE_NOMBRE.test(nombreCompleto))
+      errores.push("Escribe tu nombre completo, iniciando por el nombre.");
     if (!RE_MATRICULA.test(matricula))
       errores.push("La matrícula debe tener de 5 a 20 letras o números.");
-    if (!RE_TELEFONO.test(telefono))
-      errores.push("Escribe un teléfono de contacto válido.");
+    if (domicilio.length < 10 || domicilio.length > 250)
+      errores.push("Escribe tu domicilio: calle, número y colonia.");
+    if (!telefono)
+      errores.push("Escribe un número de celular de 10 dígitos.");
+    if (!Number.isInteger(edad) || edad < 15 || edad > 99)
+      errores.push("Escribe una edad válida.");
+    if (!estadoCivil) errores.push("Selecciona tu estado civil.");
+    if (!genero) errores.push("Selecciona tu género.");
+    if (trabaja === null) errores.push("Indica si trabajas actualmente.");
+    if (!Number.isFinite(ingresoMensual) || ingresoMensual < 0 || ingresoMensual > 1_000_000)
+      errores.push("Escribe tu ingreso mensual en pesos (0 si no tienes).");
+    if (actividadExtraclase === null)
+      errores.push("Indica si realizas alguna actividad después de clases.");
+    if (!viveCon) errores.push("Indica con quién vives actualmente.");
+    if (!sustentoPrincipal)
+      errores.push("Indica cuál es tu principal sustento económico.");
     if (correo && (!RE_CORREO.test(correo) || correo.length > 120))
       errores.push("El correo de contacto no es válido.");
-    if (motivo.length < 20 || motivo.length > 1000)
+    if (motivo.length > 1000)
+      errores.push("Los comentarios pueden tener hasta 1000 caracteres.");
+    if (body.aceptaRequisitos !== true)
       errores.push(
-        "Explica el motivo de tu solicitud en 20 a 1000 caracteres.",
+        "Confirma que entregarás los documentos y la fotografía que pide la convocatoria.",
       );
     if (errores.length) {
       res.status(400).json({ message: "Error de validación", errors: errores });
@@ -92,16 +176,27 @@ export const becaController = {
           data: {
             userId,
             matricula,
-            telefono,
+            telefono: telefono!,
             correo: correo || usuario.email,
             motivo,
+            cuatrimestre: cuatrimestreVigente(),
+            nombreCompleto,
+            domicilio,
+            edad,
+            estadoCivil,
+            genero,
+            trabaja,
+            ingresoMensual,
+            actividadExtraclase,
+            viveCon,
+            sustentoPrincipal,
           },
         });
         await tx.activityLog.create({
           data: {
             userId,
             accion: "SOLICITUD_BECA_CREADA",
-            descripcion: `Envió una solicitud de beca alimenticia (matrícula ${matricula})`,
+            descripcion: `Envió una solicitud de beca alimenticia ${cuatrimestreVigente()} (matrícula ${matricula})`,
             ip_address: req.ip,
           },
         });
@@ -115,7 +210,8 @@ export const becaController = {
       res
         .status(201)
         .json({
-          message: "Solicitud enviada. Te avisaremos cuando sea revisada.",
+          message:
+            "Solicitud registrada. Recuerda entregar tus documentos y fotografía para continuar con el proceso.",
           solicitud,
         });
     } catch (e: any) {
@@ -142,6 +238,7 @@ export const becaController = {
         }),
       ]);
       res.json({
+        convocatoria: { cuatrimestre: cuatrimestreVigente(), opciones: OPCIONES_BECA },
         esBecado: !!usuario?.es_becado,
         activa: historial.find((s) => s.estatus === "Pendiente") ?? null,
         historial,
@@ -202,6 +299,46 @@ export const becaController = {
     });
   },
 
+  /** PATCH /api/becas/solicitudes/:id/documentos  body: { entregados: boolean } */
+  documentos: async (req: Request, res: Response): Promise<void> => {
+    const id = String(req.params.id);
+    const entregados = siNo(req.body?.entregados);
+    if (entregados === null) {
+      res.status(400).json({ message: "Indica si los documentos fueron entregados." });
+      return;
+    }
+    try {
+      const actual = await prisma.solicitudBeca.findUnique({ where: { id } });
+      if (!actual) {
+        res.status(404).json({ message: "Solicitud no encontrada." });
+        return;
+      }
+      if (actual.estatus !== "Pendiente") {
+        res.status(409).json({
+          message: `Esta solicitud ya fue revisada (${actual.estatus}).`,
+        });
+        return;
+      }
+      const solicitud = await prisma.solicitudBeca.update({
+        where: { id },
+        data: { documentosEntregados: entregados },
+        include: { user: usuarioSelect },
+      });
+      await prisma.activityLog.create({
+        data: {
+          userId: req.user!.id,
+          accion: entregados ? "BECA_DOCUMENTOS_RECIBIDOS" : "BECA_DOCUMENTOS_PENDIENTES",
+          descripcion: `${entregados ? "Recibió" : "Desmarcó"} los documentos de beca de ${solicitud.user.nombre}`,
+          ip_address: req.ip,
+        },
+      });
+      res.json({ solicitud });
+    } catch (e: any) {
+      console.error("Error al marcar documentos de beca:", e);
+      res.status(500).json({ message: "No se pudo actualizar la solicitud." });
+    }
+  },
+
   /** PATCH /api/becas/solicitudes/:id  body: { decision: "Aprobada" | "Rechazada", comentario? } */
   revisar: async (req: Request, res: Response): Promise<void> => {
     const id = String(req.params.id);
@@ -232,6 +369,8 @@ export const becaController = {
         if (!actual) return { estado: 404 as const };
         if (actual.estatus !== "Pendiente")
           return { estado: 409 as const, estatus: actual.estatus };
+        if (decision === "Aprobada" && !actual.documentosEntregados)
+          return { estado: 428 as const };
 
         if (decision === "Aprobada") {
           await tx.user.update({
@@ -265,6 +404,13 @@ export const becaController = {
 
       if (resultado.estado === 404) {
         res.status(404).json({ message: "Solicitud no encontrada." });
+        return;
+      }
+      if (resultado.estado === 428) {
+        res.status(409).json({
+          message:
+            "Marca primero que el alumno entregó sus documentos y fotografía.",
+        });
         return;
       }
       if (resultado.estado === 409) {

@@ -103,6 +103,7 @@ Qué cambia con esta versión:
 | `MP_WEBHOOK_SECRET`          | clave del panel de Mercado Pago → Webhooks  | Valida la firma de los avisos de pago (recomendado)                 |
 | `RESERVA_MINUTOS`            | `20`                                        | Tiempo que el stock queda apartado mientras el alumno paga          |
 | `ALLOWED_EMAIL_DOMAINS`      | `uteq.edu.mx`                               | Si se define, solo esos dominios pueden registrarse                 |
+| `BECA_CUATRIMESTRE`          | `Enero-Abril 2027`                          | Cuatrimestre que aparece en el formulario de beca                   |
 
 ## Scripts
 

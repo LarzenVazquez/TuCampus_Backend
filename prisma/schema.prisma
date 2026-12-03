@@ -257,7 +257,23 @@ model SolicitudBeca {
   matricula      String
   telefono       String
   correo         String
-  motivo         String
+  // Comentario libre del alumno (opcional en el formulario oficial).
+  motivo         String    @default("")
+  // --- Formulario oficial UTEQ "Solicitud de Beca Alimenticia" ---
+  // Opcionales en la BD para no invalidar solicitudes anteriores; la API los exige.
+  cuatrimestre         String?
+  nombreCompleto       String?
+  domicilio            String?
+  edad                 Int?
+  estadoCivil          String?
+  genero               String?
+  trabaja              Boolean?
+  ingresoMensual       Decimal?  @db.Decimal(10, 2)
+  actividadExtraclase  Boolean?
+  viveCon              String?
+  sustentoPrincipal    String?
+  // El administrador lo marca cuando el alumno entrega documentos y fotografía.
+  documentosEntregados Boolean   @default(false)
   estatus        String    @default("Pendiente")
   comentario     String?
   revisadoPor    String?

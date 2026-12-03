@@ -36,3 +36,5 @@ services:
         sync: false
       - key: RESERVA_MINUTOS
         value: "20"
+      - key: BECA_CUATRIMESTRE
+        value: "Enero-Abril 2027"
