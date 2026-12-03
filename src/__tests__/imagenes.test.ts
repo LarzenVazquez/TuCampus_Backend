@@ -1,9 +1,10 @@
+import { sessionMock, tokenDePrueba } from "./sesionMock";
 import request from "supertest";
-import jwt from "jsonwebtoken";
 import sharp from "sharp";
 
 const fn = () => jest.fn();
 const mockPrisma: any = {
+  session: sessionMock(),
   $queryRaw: jest.fn(async () => []),
   $transaction: jest.fn(async (arg: any) =>
     typeof arg === "function" ? arg(mockPrisma) : Promise.all(arg),
@@ -46,8 +47,7 @@ import {
   normalizarImagen,
 } from "../services/imageStorage";
 
-const token = (id: string, rol: string, nombre = "Test") =>
-  `Bearer ${jwt.sign({ id, rol, email: `${id}@test.mx`, nombre }, process.env.JWT_SECRET as string)}`;
+const token = tokenDePrueba;
 
 const ALUMNO = token("alumno-1", "Al", "Ana Alumna");
 const COCINA = token("cocina-1", "A_C", "Carla Cocina");

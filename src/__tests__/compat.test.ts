@@ -1,8 +1,9 @@
+import { sessionMock, tokenDePrueba } from "./sesionMock";
 import request from "supertest";
-import jwt from "jsonwebtoken";
 
 const fn = () => jest.fn();
 const mockPrisma: any = {
+  session: sessionMock(),
   $queryRaw: jest.fn(async () => []),
   $transaction: jest.fn(async (arg: any) =>
     typeof arg === "function" ? arg(mockPrisma) : Promise.all(arg),
@@ -87,8 +88,7 @@ jest.mock("../lib/prismaClient", () => ({
 
 import app from "../../app";
 
-const token = (id: string, rol: string, nombre = "Test") =>
-  `Bearer ${jwt.sign({ id, rol, email: `${id}@test.mx`, nombre }, process.env.JWT_SECRET as string)}`;
+const token = tokenDePrueba;
 
 const ALUMNO = token("alumno-1", "Al", "Ana Alumna");
 const VENDEDOR = token("vendedor-1", "A_V", "Victor Vendedor");
@@ -310,28 +310,7 @@ describe("Órdenes / KDS", () => {
     expect(mockPrisma.order.create.mock.calls[0][0].data.total).toBe(100);
   });
 
-  it("checkout es idempotente si el alumno recarga la confirmación", async () => {
-    mockPrisma.order.findFirst
-      .mockResolvedValueOnce(null) // sin carrito
-      .mockResolvedValueOnce({
-        id: "o9",
-        qrCodeData: "QR-1",
-        total: 80,
-        tiempoEstimadoMin: 10,
-        items: [],
-      });
-
-    const res = await request(app)
-      .post("/api/orders/checkout")
-      .set("Authorization", ALUMNO)
-      .send({});
-    expect(res.status).toBe(200);
-    expect(res.body).toMatchObject({
-      status: "success",
-      yaProcesada: true,
-      orderId: "o9",
-    });
-  });
+  // El checkout con Mercado Pago ahora se prueba en pagos.test.ts.
 });
 
 describe("Marketplace", () => {

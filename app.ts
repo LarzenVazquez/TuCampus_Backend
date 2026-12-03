@@ -18,6 +18,7 @@ import contactoRoutes from "./src/api/routes/contactoRoutes";
 import imageRoutes from "./src/api/routes/imageRoutes";
 import becaRoutes from "./src/api/routes/becaRoutes";
 import { imagenesAbsolutas } from "./src/api/controllers/imageController";
+import { orderController } from "./src/api/controllers/orderController";
 import { corsOriginCallback } from "./src/lib/appConfig";
 import { generalLimiter } from "./src/middlewares/rateLimiters";
 
@@ -45,6 +46,34 @@ app.use(
 if (process.env.NODE_ENV !== "test") app.use(morgan("dev"));
 app.use(express.json({ limit: "1mb" }));
 app.use(express.urlencoded({ extended: true }));
+
+/**
+ * En producción no se envían al cliente los detalles internos de los errores
+ * (mensajes de Prisma, rutas, etc.): si la respuesta trae "message" y
+ * "error"/"details", se quita el detalle; un 5xx con solo "error" se cambia
+ * por un mensaje genérico. Los detalles siguen en los logs de Render.
+ */
+app.use((_req: Request, res: Response, next: NextFunction) => {
+  if (process.env.NODE_ENV !== "production") return next();
+  const json = res.json.bind(res);
+  res.json = (body?: any) => {
+    if (body && typeof body === "object" && !Array.isArray(body)) {
+      if (body.message && ("error" in body || "details" in body)) {
+        const { error, details, ...resto } = body;
+        return json(resto);
+      }
+      if (res.statusCode >= 500 && "error" in body) {
+        const { error, details, ...resto } = body;
+        return json({ ...resto, message: "Ocurrió un error interno en el servidor" });
+      }
+    }
+    return json(body);
+  };
+  next();
+});
+
+// Avisos de Mercado Pago (sin sesión; el pago se vuelve a consultar en su API).
+app.post("/api/webhooks/mercadopago", orderController.webhookMercadoPago);
 
 // Las imágenes se cachean de forma permanente en el navegador; no cuentan para el límite general.
 app.use("/api/images", imageRoutes);

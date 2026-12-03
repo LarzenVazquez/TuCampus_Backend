@@ -91,12 +91,10 @@ function handleValidationErrors(
 }
 
 export const validateVerify2FA = [
-  body("userId")
-    .trim()
+  body("tempToken")
+    .isString()
     .notEmpty()
-    .withMessage("El ID de usuario es obligatorio.")
-    .isUUID()
-    .withMessage("El ID de usuario no es un formato válido."),
+    .withMessage("Tu verificación expiró. Inicia sesión de nuevo."),
 
   body("code")
     .trim()

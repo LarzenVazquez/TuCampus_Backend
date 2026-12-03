@@ -1,11 +1,16 @@
 import { Request, Response, NextFunction } from "express";
-import jwt from "jsonwebtoken";
+import { verificarSesion } from "../lib/sesiones";
 
-export const verifyToken = (
+/**
+ * Exige un token de sesión válido. El token se comprueba contra auth.Session
+ * y el rol se toma de la base de datos (no del token), así que cerrar sesión,
+ * desactivar una cuenta o cambiarle el rol tiene efecto inmediato.
+ */
+export const verifyToken = async (
   req: Request,
   res: Response,
   next: NextFunction,
-): void => {
+): Promise<void> => {
   const authHeader = req.headers["authorization"];
   const token = authHeader && authHeader.split(" ")[1];
 
@@ -17,18 +22,15 @@ export const verifyToken = (
   }
 
   try {
-    const secret = process.env.JWT_SECRET as string;
-    const decoded = jwt.verify(token, secret) as {
-      id: string;
-      rol: string;
-      email: string;
-      nombre: string;
-    };
-
-    req.user = decoded;
+    const usuario = await verificarSesion(token);
+    if (!usuario) {
+      res.status(403).json({ error: "Token inválido o expirado" });
+      return;
+    }
+    req.user = usuario;
     next();
   } catch (error) {
-    res.status(403).json({ error: "Token inválido o expirado" });
+    next(error);
   }
 };
 export const hasRole =

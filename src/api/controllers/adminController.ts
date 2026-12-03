@@ -3,6 +3,7 @@ import bcrypt from "bcrypt";
 import prisma from "../../lib/prismaClient";
 import { sanitizeUser } from "../../lib/sanitize";
 import { notificarUsuario } from "../../services/notificationService";
+import { revocarSesiones } from "../../lib/sesiones";
 
 export const adminController = {
   getUsers: async (_req: Request, res: Response): Promise<void> => {
@@ -209,6 +210,8 @@ export const adminController = {
         });
         return actualizado;
       });
+      // Una cuenta desactivada pierde todas sus sesiones abiertas.
+      if (!usuario.activo) await revocarSesiones(usuario.id);
 
       res.json({
         message: `Usuario ${activo ? "activado" : "desactivado"} correctamente`,

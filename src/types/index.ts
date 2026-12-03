@@ -8,6 +8,8 @@ declare global {
         rol: string;
         email: string;
         nombre: string;
+        /** Id de la fila en auth.Session (ausente en tokens antiguos). */
+        sid?: string;
       };
     }
   }

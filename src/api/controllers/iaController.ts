@@ -120,7 +120,8 @@ const ask = async (req: Request, res: Response): Promise<void> => {
     const prompt = String((req.query as any).prompt || "").slice(0, 200);
     const texto = prompt.toLowerCase();
 
-    const numero = texto.match(/\d+/);
+    // "menos de 10 min" es tiempo, no presupuesto.
+    const numero = texto.replace(/\d+\s*min(utos?)?\b/g, "").match(/\d+/);
     const presupuesto = numero ? parseInt(numero[0], 10) : null;
     const ligero = /ligero|light|saludable|bajo en calor/i.test(texto);
     const rapido = /r[aá]pido|prisa|<\s*10|menos de 10 min/i.test(texto);

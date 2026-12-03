@@ -1,7 +1,4 @@
 import { Router } from "express";
-import fs from "fs";
-import path from "path";
-import crypto from "crypto";
 import { authController } from "../controllers/authController";
 import { verifyToken } from "../../middlewares/authMiddleware";
 import { authLimiter } from "../../middlewares/rateLimiters";
@@ -15,8 +12,6 @@ import {
 import multer from "multer";
 
 const router = Router();
-const UPLOAD_DIR = path.join(process.cwd(), "uploads", "profiles");
-fs.mkdirSync(UPLOAD_DIR, { recursive: true });
 
 const EXT_POR_MIME: Record<string, string> = {
   "image/jpeg": ".jpg",
@@ -24,14 +19,9 @@ const EXT_POR_MIME: Record<string, string> = {
   "image/webp": ".webp",
 };
 
-const storage = multer.diskStorage({
-  destination: UPLOAD_DIR,
-  filename: (_req, file, cb) =>
-    cb(
-      null,
-      `${Date.now()}-${crypto.randomBytes(8).toString("hex")}${EXT_POR_MIME[file.mimetype] || ""}`,
-    ),
-});
+// En memoria: la foto se reenvía a ImgBB y nunca se escribe en el disco
+// (antes quedaba un instante en /uploads/profiles, que se sirve públicamente).
+const storage = multer.memoryStorage();
 
 const fileFilter = (
   _req: any,
@@ -106,5 +96,6 @@ router.post(
 
 router.put("/change-password", verifyToken, authController.changePassword);
 router.post("/setup-2fa", verifyToken, authController.setup2FA);
+router.post("/enable-2fa", verifyToken, authLimiter, authController.enable2FA);
 
 export default router;

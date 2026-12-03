@@ -63,6 +63,9 @@ model Session {
   expira_en  DateTime
   userId     String
   user       User     @relation(fields: [userId], references: [id])
+
+  @@index([userId])
+  @@index([expira_en])
 }
 // --- ESQUEMA BUSINESS (Market, Productos, Pedidos y Logs) ---
 
@@ -119,7 +122,13 @@ model Order {
   tiempoEstimadoMin Int?
   fechaListo        DateTime?
   fechaEntregado    DateTime?
+  // Pago de Mercado Pago que convirtió el carrito en orden (evita reutilizarlo).
+  paymentId         String?   @unique
+  // Mientras haya una preferencia de pago abierta, el stock queda apartado hasta esta hora.
+  reservadoHasta    DateTime?
   items      OrderItem[]
+
+  @@index([status, reservadoHasta])
 }
 
 model OrderItem {

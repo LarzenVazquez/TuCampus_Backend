@@ -5,7 +5,6 @@ import {
   hasRole,
   isAdminC,
 } from "../../middlewares/authMiddleware";
-import { checkStock } from "../../middlewares/stockMiddleware";
 
 const router = Router();
 
@@ -14,7 +13,7 @@ router.use(verifyToken);
 router.get("/cart", orderController.getCart);
 router.post("/cart", orderController.saveCart);
 
-router.post("/create-preference", checkStock, orderController.createPreference);
+router.post("/create-preference", orderController.createPreference);
 router.post("/checkout", orderController.checkout);
 
 router.post("/beca/checkout", orderController.becaCheckout);

@@ -2,6 +2,7 @@ import { Request, Response } from "express";
 import prisma from "../../lib/prismaClient";
 import { ImagenError, normalizarImagen } from "../../services/imageStorage";
 import { conIdLegado, listaConIdLegado } from "../../lib/legacyAlias";
+import { inicioDelDiaCampus } from "../../lib/fechas";
 
 const ESTADOS = ["DISPONIBLE", "AGOTADO"];
 
@@ -101,9 +102,7 @@ export const productController = {
 
       let yaReclamado = false;
       if (userId) {
-        const inicioDeHoy = new Date();
-        inicioDeHoy.setHours(0, 0, 0, 0);
-
+        const inicioDeHoy = inicioDelDiaCampus();
         const ordenHoy = await prisma.order.findFirst({
           where: {
             userId,

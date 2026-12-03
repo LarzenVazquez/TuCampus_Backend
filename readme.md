@@ -64,6 +64,34 @@ Agrega la tabla `business.SolicitudBeca`. Es idempotente:
 psql "$DATABASE_URL" -f prisma/migrations/20261029120100_solicitudes_beca/migration.sql
 ```
 
+### Migración nueva (pagos verificados y sesiones revocables)
+
+Agrega `paymentId` y `reservadoHasta` a `business.Order` e índices en
+`auth.Session`. Es idempotente y no borra nada:
+
+```bash
+psql "$DATABASE_URL" -f prisma/migrations/20261203120000_pagos_y_reservas/migration.sql
+```
+
+Qué cambia con esta versión:
+
+- **Pagos:** `/orders/checkout` exige el `paymentId` y lo consulta en la API de
+  Mercado Pago. El pago debe estar aprobado, pertenecer a ese carrito
+  (`external_reference`), cubrir el total y no haberse usado antes. Además
+  existe el webhook `POST /api/webhooks/mercadopago`, que confirma el pedido
+  aunque el alumno no regrese a la página.
+- **Stock:** `create-preference` aparta el stock durante `RESERVA_MINUTOS`; si
+  nadie paga, un cron lo devuelve cada minuto.
+- **Sesiones:** cada login crea una fila en `auth.Session`. Cerrar sesión,
+  cambiar o restablecer la contraseña y desactivar la cuenta la revocan al
+  instante. El rol se lee de la base de datos en cada petición.
+- **2FA:** el login devuelve un `tempToken` (5 min) que `/auth/verify-2fa`
+  exige junto con el código. La activación desde el perfil usa
+  `/auth/enable-2fa`.
+- **Sockets:** solo un socket con sesión válida entra a su propia sala;
+  `nueva_orden_kds` se envía solo al staff.
+- **Beca y estadísticas:** "hoy" se calcula con la hora de México.
+
 ### Variables de entorno nuevas
 
 | Variable                     | Valor recomendado                           | Uso                                                                 |
@@ -72,6 +100,9 @@ psql "$DATABASE_URL" -f prisma/migrations/20261029120100_solicitudes_beca/migrat
 | `IMAGE_STORAGE_DIR`          | `uploads/images`                            | Carpeta usada solo con `IMAGE_STORAGE=disk`                         |
 | `PUBLIC_API_URL`             | `https://tucampus-backend.onrender.com`     | Base para las URLs absolutas de `/api/images/:id`                   |
 | `IMAGE_IMPORT_ALLOW_PRIVATE` | sin definir                                 | Solo pruebas locales; en producción debe quedar vacía               |
+| `MP_WEBHOOK_SECRET`          | clave del panel de Mercado Pago → Webhooks  | Valida la firma de los avisos de pago (recomendado)                 |
+| `RESERVA_MINUTOS`            | `20`                                        | Tiempo que el stock queda apartado mientras el alumno paga          |
+| `ALLOWED_EMAIL_DOMAINS`      | `uteq.edu.mx`                               | Si se define, solo esos dominios pueden registrarse                 |
 
 ## Scripts
 

@@ -1,7 +1,6 @@
 import { Request, Response } from "express";
 import prisma from "../../lib/prismaClient";
-import crypto from "crypto";
-import { MercadoPagoConfig, Preference, Payment } from "mercadopago";
+import { Preference } from "mercadopago";
 import {
   evaluarSaturacionKDS,
   getUltimaMetricaKDS,
@@ -12,6 +11,21 @@ import {
   frontendPaths,
   safeRelativePath,
 } from "../../lib/appConfig";
+import { inicioDelDiaCampus } from "../../lib/fechas";
+import {
+  MINUTOS_RESERVA,
+  PagoError,
+  bloquearOrden,
+  confirmarPagoCarrito,
+  devolverReserva,
+  firmaWebhookValida,
+  includeOrdenCompleta,
+  liberarReservaCarrito,
+  mpClient,
+  nuevoCodigoQR,
+  obtenerPagoMP,
+  serializarOrden,
+} from "../../services/pagoService";
 
 const getUserId = (req: Request): string => {
   const id = req.user?.id;
@@ -23,33 +37,7 @@ const paramId = (req: Request): string => {
   return Array.isArray(raw) ? raw[0] : raw;
 };
 
-const nuevoCodigoQR = () =>
-  "QR-" + crypto.randomBytes(6).toString("hex").toUpperCase();
-
-const mpClient = () =>
-  process.env.MP_ACCESS_TOKEN
-    ? new MercadoPagoConfig({ accessToken: process.env.MP_ACCESS_TOKEN })
-    : null;
-
 const ESTADOS_ACTIVOS = ["PAGADO", "LISTO"];
-
-const calcularTiempoEstimado = (
-  items: { productId: string; cantidad: number }[],
-  productos: { id: string; tiempoPrepMin: number }[],
-): number => {
-  let base = 0;
-  let totalArticulos = 0;
-
-  for (const item of items) {
-    const producto = productos.find((p) => p.id === item.productId);
-    const tiempo = producto?.tiempoPrepMin ?? 8;
-    base = Math.max(base, tiempo);
-    totalArticulos += item.cantidad;
-  }
-
-  const colchon = Math.max(0, totalArticulos - 1) * 1.5;
-  return Math.round(base + colchon);
-};
 
 const emitirEstado = (req: Request, order: any) => {
   req.app.get("io")?.to(order.userId).emit("order_status_update", {
@@ -63,25 +51,21 @@ const emitirEstado = (req: Request, order: any) => {
   });
 };
 
+/** Respuesta común de checkout (Mercado Pago) y beca. */
+const respuestaCheckout = (order: any, yaProcesada = false) => ({
+  status: "success",
+  yaProcesada,
+  qrData: order.qrCodeData,
+  orderId: order.id,
+  tiempoEstimadoMin: order.tiempoEstimadoMin,
+  total: Number(order.total),
+  order: serializarOrden(order),
+});
+
 const recalcularKDS = (req: Request, origen: string) =>
   evaluarSaturacionKDS(req.app.get("io")).catch((err) =>
     console.error(`KDS Saturación (${origen}):`, err.message),
   );
-
-const includeOrdenCompleta = {
-  items: true,
-  user: { select: { id: true, nombre: true } },
-} as const;
-
-const serializarOrden = (order: any) => {
-  if (!order) return order;
-  const { user, ...resto } = order;
-  return {
-    ...resto,
-    usuario: user?.nombre,
-    usuarioNombre: user?.nombre,
-  };
-};
 
 const RE_QR = /^QR-[0-9A-F]{12}$/;
 
@@ -212,6 +196,10 @@ export const orderController = {
       const existingCart = await prisma.order.findFirst({
         where: { userId, status: "CARRITO" },
       });
+      // Si había un pago en curso, el carrito cambió: se devuelve lo apartado
+      // y se apartará de nuevo al generar la siguiente preferencia.
+      if (existingCart?.reservadoHasta)
+        await liberarReservaCarrito(existingCart.id);
       const cart = existingCart
         ? await prisma.order.update({
             where: { id: existingCart.id },
@@ -236,8 +224,7 @@ export const orderController = {
       return res
         .status(400)
         .json({
-          message: error.message || "Error al guardar",
-          error: error.message,
+          message: error.message || "Error al guardar"
         });
     }
   },
@@ -253,84 +240,124 @@ export const orderController = {
       res.status(500).json({ message: "Error al obtener carrito" });
     }
   },
+  /**
+   * POST /orders/create-preference — aparta el stock del carrito guardado y
+   * crea la preferencia de Mercado Pago. Los artículos y precios salen de la
+   * base de datos, no del cuerpo de la petición.
+   */
   createPreference: async (req: Request, res: Response): Promise<void> => {
     const userId = getUserId(req);
-    const { items } = req.body as { items: any[] };
-    const reservados: { productId: string; cantidad: number }[] = [];
-
-    try {
-      const client = mpClient();
-      if (!client) {
-        res
-          .status(503)
-          .json({
-            message:
-              "El pago con Mercado Pago no está configurado en el servidor.",
-          });
-        return;
-      }
-      const productIds = items.map((i: any) => i.productId);
-      const productosDB = await prisma.product.findMany({
-        where: { id: { in: productIds } },
+    const client = mpClient();
+    if (!client) {
+      res.status(503).json({
+        message: "El pago con Mercado Pago no está configurado en el servidor.",
       });
+      return;
+    }
 
-      await prisma.$transaction(async (tx) => {
-        for (const item of items) {
-          const cantidad = Math.trunc(Number(item.cantidad));
-          const product = await tx.product.updateMany({
-            where: { id: item.productId, stock: { gte: cantidad } },
+    const cart = await prisma.order.findFirst({
+      where: { userId, status: "CARRITO" },
+      include: { items: true },
+    });
+    if (!cart || cart.items.length === 0) {
+      res.status(400).json({ message: "Tu carrito está vacío." });
+      return;
+    }
+
+    const hasta = new Date(Date.now() + MINUTOS_RESERVA * 60 * 1000);
+    let reservado = false;
+    try {
+      const { items, total } = await prisma.$transaction(async (tx) => {
+        await bloquearOrden(tx, cart.id);
+        const actual = await tx.order.findUnique({
+          where: { id: cart.id },
+          include: { items: true },
+        });
+        if (!actual || actual.status !== "CARRITO")
+          throw new PagoError("Tu carrito ya fue procesado.", 409);
+        // Una preferencia anterior sin pagar: se devuelve su reserva y se aparta de nuevo.
+        if (actual.reservadoHasta) await devolverReserva(tx, actual);
+
+        const productos = await tx.product.findMany({
+          where: { id: { in: actual.items.map((i) => i.productId) } },
+        });
+        const items = actual.items.map((item) => {
+          const p = productos.find((x) => x.id === item.productId);
+          if (!p || p.tipo !== "Cafeteria")
+            throw new PagoError(`${item.nombre} ya no está en el menú.`);
+          if (p.estado === "AGOTADO")
+            throw new PagoError(`${p.nombre} no está disponible por ahora.`);
+          if (item.cantidad < 1 || item.cantidad > 50)
+            throw new PagoError(`Cantidad inválida para ${p.nombre}.`);
+          return { item, producto: p };
+        });
+
+        for (const { item, producto } of items) {
+          const r = await tx.product.updateMany({
+            where: { id: item.productId, stock: { gte: item.cantidad } },
             data: {
-              stock: { decrement: cantidad },
-              reservado: { increment: cantidad },
+              stock: { decrement: item.cantidad },
+              reservado: { increment: item.cantidad },
             },
           });
-          if (product.count === 0) {
-            const nombre =
-              productosDB.find((p) => p.id === item.productId)?.nombre ||
-              item.nombre;
-            throw new Error(`Stock insuficiente para ${nombre}`);
-          }
-          reservados.push({ productId: item.productId, cantidad });
+          if (r.count === 0)
+            throw new PagoError(
+              `Stock insuficiente para ${producto.nombre}. Disponibles: ${producto.stock}`,
+            );
+          await tx.orderItem.updateMany({
+            where: { id: item.id },
+            data: { precio: producto.precio, nombre: producto.nombre },
+          });
         }
+
+        const total = items.reduce(
+          (acc, { item, producto }) => acc + Number(producto.precio) * item.cantidad,
+          0,
+        );
+        await tx.order.update({
+          where: { id: actual.id },
+          data: { total, reservadoHasta: hasta },
+        });
+        return { items, total };
       });
+      reservado = true;
+
+      if (total <= 0) throw new PagoError("El total del carrito no es válido.");
 
       const base = resolveFrontendBase(req);
       const rutas = (req.body?.returnPaths || {}) as Record<string, unknown>;
-      const success = safeRelativePath(
-        rutas.success,
-        frontendPaths.paymentSuccess,
-      );
-      const failure = safeRelativePath(
-        rutas.failure,
-        frontendPaths.paymentFailure,
-      );
+      const success = safeRelativePath(rutas.success, frontendPaths.paymentSuccess);
+      const failure = safeRelativePath(rutas.failure, frontendPaths.paymentFailure);
       const pending = safeRelativePath(rutas.pending, failure);
+      const apiPublica = (process.env.PUBLIC_API_URL || "").replace(/\/+$/, "");
 
-      const cart = await prisma.order.findFirst({
-        where: { userId, status: "CARRITO" },
-        select: { id: true },
-      });
-
-      const preference = new Preference(client);
-      const result = await preference.create({
+      const result = await new Preference(client).create({
         body: {
-          items: items.map((i: any) => {
-            const productoDB = productosDB.find((p) => p.id === i.productId);
-            return {
-              id: i.productId,
-              title: productoDB?.nombre || i.nombre,
-              unit_price: Number(productoDB?.precio ?? 0),
-              quantity: Math.trunc(Number(i.cantidad)),
-              currency_id: "MXN",
-            };
-          }),
-          external_reference: cart?.id,
+          items: items.map(({ item, producto }) => ({
+            id: item.productId,
+            title: producto.nombre,
+            unit_price: Number(producto.precio),
+            quantity: item.cantidad,
+            currency_id: "MXN",
+          })),
+          external_reference: cart.id,
           back_urls: {
             success: `${base}${success}`,
             failure: `${base}${failure}`,
             pending: `${base}${pending}`,
           },
           auto_return: "approved",
+          // La preferencia caduca junto con la reserva de stock.
+          expires: true,
+          expiration_date_to: hasta.toISOString(),
+          // Sin pagos en efectivo (OXXO, etc.): se acreditan días después,
+          // cuando la reserva ya no existe.
+          payment_methods: {
+            excluded_payment_types: [{ id: "ticket" }, { id: "atm" }],
+          },
+          ...(apiPublica.startsWith("https://")
+            ? { notification_url: `${apiPublica}/api/webhooks/mercadopago` }
+            : {}),
         },
       });
 
@@ -339,158 +366,87 @@ export const orderController = {
         preferenceId: result.id,
         url_pago: result.init_point,
         init_point: result.init_point,
+        reservadoHasta: hasta,
       });
     } catch (error: any) {
-      if (reservados.length > 0) {
-        await prisma
-          .$transaction(
-            reservados.map((r) =>
-              prisma.product.update({
-                where: { id: r.productId },
-                data: {
-                  stock: { increment: r.cantidad },
-                  reservado: { decrement: r.cantidad },
-                },
-              }),
-            ),
-          )
-          .catch((e) =>
-            console.error("No se pudo liberar la reserva:", e.message),
-          );
+      if (reservado)
+        await liberarReservaCarrito(cart.id).catch((e) =>
+          console.error("No se pudo liberar la reserva:", e.message),
+        );
+      if (error instanceof PagoError) {
+        res.status(error.status).json({ message: error.message });
+        return;
       }
-      res.status(400).json({ message: error.message });
+      console.error("Error al crear la preferencia:", error);
+      res.status(502).json({ message: "No se pudo iniciar el pago con Mercado Pago." });
     }
   },
 
+  /**
+   * POST /orders/checkout  body: { paymentId } — el alumno vuelve de Mercado
+   * Pago. El pago se consulta en la API de Mercado Pago; nunca se confía en
+   * lo que diga el navegador.
+   */
   checkout: async (req: Request, res: Response): Promise<void> => {
-    try {
-      const userId = getUserId(req);
-      const { metodoPago } = req.body;
-      const paymentId = req.body?.paymentId ?? req.body?.payment_id;
-
-      const cart = await prisma.order.findFirst({
-        where: { userId, status: "CARRITO" },
-        include: { items: true },
+    const userId = getUserId(req);
+    const paymentId = String(req.body?.paymentId ?? req.body?.payment_id ?? "").trim();
+    if (!/^\d{1,24}$/.test(paymentId)) {
+      res.status(400).json({
+        message: "Falta el comprobante de pago de Mercado Pago.",
       });
-
-      if (!cart || cart.items.length === 0) {
-        const hace15min = new Date(Date.now() - 15 * 60 * 1000);
-        const reciente = await prisma.order.findFirst({
-          where: {
-            userId,
-            tipo: "Normal",
-            status: { in: ESTADOS_ACTIVOS },
-            fecha: { gte: hace15min },
-          },
-          orderBy: { fecha: "desc" },
-          include: { items: true },
-        });
-        if (reciente) {
-          res.status(200).json({
-            status: "success",
-            yaProcesada: true,
-            qrData: reciente.qrCodeData,
-            orderId: reciente.id,
-            tiempoEstimadoMin: reciente.tiempoEstimadoMin,
-            total: Number(reciente.total),
-            order: reciente,
-          });
-          return;
-        }
-        res.status(400).json({ message: "No tienes un carrito activo" });
+      return;
+    }
+    try {
+      const pago = await obtenerPagoMP(paymentId);
+      const { order, yaProcesada } = await confirmarPagoCarrito(
+        req.app.get("io"),
+        pago,
+        { userId },
+      );
+      res.status(yaProcesada ? 200 : 201).json(respuestaCheckout(order, yaProcesada));
+    } catch (error: any) {
+      if (error instanceof PagoError) {
+        if (error.status === 409)
+          console.error(`Pago ${paymentId} (usuario ${userId}) sin orden: ${error.message}`);
+        res.status(error.status).json({ message: error.message });
         return;
       }
+      console.error("Error en checkout:", error);
+      res.status(500).json({ message: "Error en checkout" });
+    }
+  },
 
-      if (paymentId) {
-        const client = mpClient();
-        if (client) {
-          try {
-            const pago = await new Payment(client).get({
-              id: String(paymentId),
-            });
-            if (pago.status !== "approved") {
-              res
-                .status(402)
-                .json({ message: "Mercado Pago no ha aprobado este pago." });
-              return;
-            }
-          } catch {
-            res
-              .status(400)
-              .json({
-                message: "No se pudo verificar el pago con Mercado Pago.",
-              });
-            return;
-          }
-        }
-      }
+  /**
+   * POST /api/webhooks/mercadopago — aviso de Mercado Pago. Confirma el
+   * pedido aunque el alumno cierre el navegador antes de volver.
+   */
+  webhookMercadoPago: async (req: Request, res: Response): Promise<void> => {
+    const q = req.query as Record<string, unknown>;
+    const tipo = String(q.type ?? q.topic ?? req.body?.type ?? "");
+    const dataId = String(q["data.id"] ?? req.body?.data?.id ?? q.id ?? "");
 
-      const productos = await prisma.product.findMany({
-        where: { id: { in: cart.items.map((i) => i.productId) } },
-        select: { id: true, tiempoPrepMin: true },
-      });
-      const tiempoEstimadoMin = calcularTiempoEstimado(cart.items, productos);
-
-      const order = await prisma.$transaction(async (tx) => {
-        for (const item of cart.items) {
-          const liberado = await tx.product.updateMany({
-            where: { id: item.productId, reservado: { gte: item.cantidad } },
-            data: { reservado: { decrement: item.cantidad } },
-          });
-          if (liberado.count === 0) {
-            const descontado = await tx.product.updateMany({
-              where: { id: item.productId, stock: { gte: item.cantidad } },
-              data: { stock: { decrement: item.cantidad } },
-            });
-            if (descontado.count === 0) {
-              throw new Error(`Stock insuficiente para ${item.nombre}`);
-            }
-          }
-        }
-        return await tx.order.update({
-          where: { id: cart.id },
-          data: {
-            status: "PAGADO",
-            metodoPago: metodoPago || "Mercado Pago",
-            qrCodeData: nuevoCodigoQR(),
-            fecha: new Date(),
-            tiempoEstimadoMin,
-          },
-          include: includeOrdenCompleta,
-        });
-      });
-
-      await prisma.product.updateMany({
-        where: {
-          id: { in: cart.items.map((i) => i.productId) },
-          stock: { lte: 0 },
-        },
-        data: { estado: "AGOTADO" },
-      });
-
-      const io = req.app.get("io");
-      io?.emit("nueva_orden_kds", {
-        ...serializarOrden(order),
-        usuario: order.user?.nombre || req.user?.nombre,
-      });
-      emitirEstado(req, order);
-      recalcularKDS(req, "checkout");
-
-      res.status(201).json({
-        status: "success",
-        qrData: order.qrCodeData,
-        orderId: order.id,
-        tiempoEstimadoMin,
-        total: Number(order.total),
-        order: serializarOrden(order),
-      });
+    if (tipo !== "payment" || !/^\d{1,24}$/.test(dataId)) {
+      res.sendStatus(200);
+      return;
+    }
+    if (!firmaWebhookValida(req, dataId)) {
+      res.sendStatus(401);
+      return;
+    }
+    try {
+      const pago = await obtenerPagoMP(dataId);
+      if (pago.status === "approved" && pago.external_reference)
+        await confirmarPagoCarrito(req.app.get("io"), pago);
+      res.sendStatus(200);
     } catch (error: any) {
-      res
-        .status(500)
-        .json({
-          message: error.message || "Error en checkout",
-          error: error.message,
-        });
+      if (error instanceof PagoError && error.status < 500) {
+        console.error(`Webhook MP ${dataId}: ${error.message}`);
+        res.sendStatus(200);
+        return;
+      }
+      // 5xx: Mercado Pago reintenta más tarde.
+      console.error(`Webhook MP ${dataId}:`, error.message);
+      res.sendStatus(500);
     }
   },
 
@@ -499,42 +455,16 @@ export const orderController = {
       const userId = getUserId(req);
       const { productId } = req.body as { productId?: string };
 
-      if (!productId) {
+      if (!productId || typeof productId !== "string") {
         res
           .status(400)
           .json({ message: "Selecciona un platillo del menú del día." });
         return;
       }
 
-      const usuario = await prisma.user.findUnique({ where: { id: userId } });
-      if (!usuario || !usuario.es_becado) {
-        res.status(403).json({
-          message: "Tu cuenta no cuenta con una beca alimenticia activa.",
-        });
-        return;
-      }
-
-      const inicioDeHoy = new Date();
-      inicioDeHoy.setHours(0, 0, 0, 0);
-      const yaReclamoHoy = await prisma.order.findFirst({
-        where: {
-          userId,
-          tipo: "Beca",
-          status: { not: "CARRITO" },
-          fecha: { gte: inicioDeHoy },
-        },
-      });
-      if (yaReclamoHoy) {
-        res.status(409).json({
-          message: "Ya reclamaste tu beca alimenticia de hoy. Vuelve mañana.",
-        });
-        return;
-      }
-
       const producto = await prisma.product.findUnique({
         where: { id: productId },
       });
-
       if (!producto || !producto.esMenuBeca || producto.tipo !== "Cafeteria") {
         res.status(403).json({
           message: "Ese producto no forma parte del menú de beca de hoy.",
@@ -542,18 +472,43 @@ export const orderController = {
         return;
       }
 
-      const tiempoEstimadoMin = producto.tiempoPrepMin;
+      const resultado = await prisma.$transaction(async (tx) => {
+        // Bloquea la fila del alumno: dos peticiones simultáneas no pueden
+        // reclamar dos veces la beca del mismo día.
+        await tx.$queryRaw`SELECT id FROM "auth"."User" WHERE id = ${userId} FOR UPDATE`;
+        const usuario = await tx.user.findUnique({
+          where: { id: userId },
+          select: { es_becado: true },
+        });
+        if (!usuario?.es_becado)
+          return {
+            error: 403,
+            message: "Tu cuenta no cuenta con una beca alimenticia activa.",
+          } as const;
 
-      const order = await prisma.$transaction(async (tx) => {
+        const yaReclamoHoy = await tx.order.findFirst({
+          where: {
+            userId,
+            tipo: "Beca",
+            status: { not: "CARRITO" },
+            fecha: { gte: inicioDelDiaCampus() },
+          },
+          select: { id: true },
+        });
+        if (yaReclamoHoy)
+          return {
+            error: 409,
+            message: "Ya reclamaste tu beca alimenticia de hoy. Vuelve mañana.",
+          } as const;
+
         const actualizado = await tx.product.updateMany({
           where: { id: producto.id, stock: { gte: 1 } },
           data: { stock: { decrement: 1 } },
         });
-        if (actualizado.count === 0) {
-          throw new Error("El menú de beca de hoy ya se agotó.");
-        }
+        if (actualizado.count === 0)
+          return { error: 409, message: "El menú de beca de hoy ya se agotó." } as const;
 
-        return tx.order.create({
+        const order = await tx.order.create({
           data: {
             userId,
             status: "PAGADO",
@@ -562,7 +517,7 @@ export const orderController = {
             total: 0,
             qrCodeData: nuevoCodigoQR(),
             fecha: new Date(),
-            tiempoEstimadoMin,
+            tiempoEstimadoMin: producto.tiempoPrepMin,
             items: {
               create: {
                 productId: producto.id,
@@ -574,28 +529,23 @@ export const orderController = {
           },
           include: includeOrdenCompleta,
         });
+        return { order };
       });
 
-      const io = req.app.get("io");
-      io?.emit("nueva_orden_kds", {
-        ...serializarOrden(order),
-        usuario: order.user?.nombre || req.user?.nombre,
-      });
+      if ("error" in resultado) {
+        res.status(resultado.error).json({ message: resultado.message });
+        return;
+      }
+      const { order } = resultado;
+
+      req.app.get("io")?.to("staff").emit("nueva_orden_kds", serializarOrden(order));
       emitirEstado(req, order);
       recalcularKDS(req, "becaCheckout");
 
-      res.status(201).json({
-        status: "success",
-        qrData: order.qrCodeData,
-        orderId: order.id,
-        tiempoEstimadoMin,
-        total: 0,
-        order: serializarOrden(order),
-      });
+      res.status(201).json(respuestaCheckout(order));
     } catch (error: any) {
-      res
-        .status(500)
-        .json({ message: error.message || "Error al reclamar tu beca" });
+      console.error("Error al reclamar beca:", error);
+      res.status(500).json({ message: "Error al reclamar tu beca" });
     }
   },
 
@@ -759,8 +709,7 @@ export const orderController = {
       res.status(200).json({ ordenActiva: orden ?? null });
     } catch (error: any) {
       res.status(500).json({
-        message: "Error al obtener orden activa",
-        error: error.message,
+        message: "Error al obtener orden activa"
       });
     }
   },
@@ -806,16 +755,14 @@ export const orderController = {
       res.json(metrica);
     } catch (error: any) {
       res.status(500).json({
-        message: "Error al calcular métricas del KDS",
-        error: error.message,
+        message: "Error al calcular métricas del KDS"
       });
     }
   },
 
   getGlobalStats: async (_req: Request, res: Response): Promise<void> => {
     try {
-      const hoy = new Date();
-      hoy.setHours(0, 0, 0, 0);
+      const hoy = inicioDelDiaCampus();
       const noCarrito = { status: { not: "CARRITO" } };
 
       const [
