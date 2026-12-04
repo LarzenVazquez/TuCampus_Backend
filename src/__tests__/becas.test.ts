@@ -75,8 +75,24 @@ describe("RQF24 - solicitud de beca alimenticia", () => {
     actividadExtraclase: "Si",
     viveCon: "Madre/Hnos",
     sustentoPrincipal: "Madre",
+    grupo: "A",
+    cuatrimestreCursa: "5",
+    carrera: "Ingeniería en Desarrollo de Software",
+    personasDependen: "3-5",
+    horasTrabajoSustento: "De 31 a 40",
+    tipoTrabajoSustento: "Permanente",
+    ingresoSustento: "De $8,001 a $12,000",
+    quienSustenta: "Mi mamá",
+    ocupacionSustento: "Comerciante",
+    vivienda: "Es rentada",
+    personasCasa: "4",
+    habitaciones: "3",
+    ubicacionVivienda: "Zona urbana",
+    bienes: ["Computadora", "Teléfono celular en plan"],
+    nivelColonia: "Medio bajo",
+    transporte: ["Transporte público"],
     correo: "",
-    motivo: "",
+    motivo: "Mi familia depende de un solo ingreso.",
     aceptaRequisitos: true,
   };
 
@@ -87,8 +103,9 @@ describe("RQF24 - solicitud de beca alimenticia", () => {
       .send({ matricula: "1", telefono: "x" });
     expect(res.status).toBe(400);
     // nombre, matrícula, domicilio, celular, edad, estado civil, género,
-    // trabaja, ingreso, actividad, vive con, sustento y aceptación.
-    expect(res.body.errors).toHaveLength(13);
+    // trabaja, ingreso, actividad, vive con, sustento, aceptación, los 3 datos
+    // académicos, los 13 del estudio socioeconómico y el motivo de la solicitud.
+    expect(res.body.errors).toHaveLength(30);
     expect(mockPrisma.solicitudBeca.create).not.toHaveBeenCalled();
   });
 
@@ -131,7 +148,52 @@ describe("RQF24 - solicitud de beca alimenticia", () => {
       viveCon: "Madre/Hnos",
       sustentoPrincipal: "Madre",
       cuatrimestre: "Enero-Abril 2027",
+      grupo: "A",
+      cuatrimestreCursa: "5",
+      carrera: "Ingeniería en Desarrollo de Software",
+      personasDependen: "3-5",
+      vivienda: "Es rentada",
+      habitaciones: "3",
+      bienes: ["Computadora", "Teléfono celular en plan"],
+      nivelColonia: "Medio bajo",
+      transporte: ["Transporte público"],
     });
+  });
+
+  it("acepta 'Otro: texto' en vivienda, habitaciones y transporte", async () => {
+    mockPrisma.user.findUnique.mockResolvedValue({
+      email: "alumno-1@test.mx",
+      es_becado: false,
+    });
+    mockPrisma.solicitudBeca.findFirst.mockResolvedValue(null);
+    mockPrisma.solicitudBeca.create.mockImplementation(
+      async ({ data }: any) => ({ id: "s1", estatus: "Pendiente", ...data }),
+    );
+    const res = await request(app)
+      .post("/api/becas/solicitudes")
+      .set("Authorization", ALUMNO)
+      .send({
+        ...valida,
+        vivienda: "Otro: Casa de un tío",
+        habitaciones: "Otro: 6",
+        transporte: ["Bicicleta", "Otro: Patineta"],
+      });
+    expect(res.status).toBe(201);
+    expect(mockPrisma.solicitudBeca.create.mock.calls[0][0].data).toMatchObject({
+      vivienda: "Otro: Casa de un tío",
+      habitaciones: "Otro: 6",
+      transporte: ["Bicicleta", "Otro: Patineta"],
+    });
+  });
+
+  it("rechaza 'Otro' sin texto y casillas vacías o desconocidas", async () => {
+    const res = await request(app)
+      .post("/api/becas/solicitudes")
+      .set("Authorization", ALUMNO)
+      .send({ ...valida, vivienda: "Otro", bienes: [], transporte: ["Cohete"] });
+    expect(res.status).toBe(400);
+    expect(res.body.errors).toHaveLength(3);
+    expect(mockPrisma.solicitudBeca.create).not.toHaveBeenCalled();
   });
 
   it("no permite una segunda solicitud mientras haya una pendiente", async () => {

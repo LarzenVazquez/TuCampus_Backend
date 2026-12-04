@@ -42,6 +42,48 @@ export const OPCIONES_BECA = {
     "Conyuge",
     "Otras personas",
   ],
+  cuatrimestreCursa: ["1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11"],
+  personasDependen: ["1-2", "3-5", "6 o más"],
+  horasTrabajoSustento: [
+    "Menos de 10",
+    "De 11 a 20",
+    "De 21 a 30",
+    "De 31 a 40",
+    "Más de 40",
+  ],
+  tipoTrabajoSustento: ["Permanente", "Temporal", "Desempleado"],
+  ingresoSustento: [
+    "Menor a $8,000",
+    "De $8,001 a $12,000",
+    "De $12,001 a $16,000",
+    "De $16,001 a $20,000",
+    "Más de $20,001",
+  ],
+  vivienda: [
+    "Es propia",
+    "Se está pagando",
+    "Es rentada",
+    "Es de un familiar",
+    "Otro",
+  ],
+  personasCasa: ["1", "2", "3", "4", "5", "Más de 5"],
+  habitaciones: ["1", "2", "3", "4", "Otro"],
+  ubicacionVivienda: ["Zona urbana", "Zona rural"],
+  bienes: [
+    "Computadora",
+    "Tablet - iPad",
+    "TV de paga",
+    "Teléfono celular en plan",
+    "Automóvil",
+  ],
+  nivelColonia: ["Bajo", "Medio bajo", "Medio", "Medio alto", "Alto"],
+  transporte: [
+    "Automóvil",
+    "Motocicleta",
+    "Bicicleta",
+    "Transporte público",
+    "Otro",
+  ],
 } as const;
 
 /** Cuatrimestre de la convocatoria vigente (BECA_CUATRIMESTRE en Render). */
@@ -73,6 +115,29 @@ const celular = (v: unknown): string | null => {
 
 const opcion = <T extends readonly string[]>(lista: T, v: unknown) =>
   (lista as readonly string[]).includes(texto(v)) ? texto(v) : null;
+/**
+ * Opción de lista cerrada. Si la lista incluye "Otro", también se acepta
+ * "Otro: <texto>" (1 a 60 caracteres), como el campo "Otro:" del formulario.
+ */
+const opcionOtro = (lista: readonly string[], v: unknown): string | null => {
+  const t = unEspacio(texto(v));
+  if (t !== "Otro" && lista.includes(t)) return t;
+  const m = /^Otro:\s*(.{1,60})$/.exec(t);
+  return m && lista.includes("Otro") ? `Otro: ${m[1].trim()}` : null;
+};
+
+/** Casillas de selección múltiple: al menos una y todas válidas. */
+const variasOpciones = (
+  lista: readonly string[],
+  v: unknown,
+): string[] | null => {
+  if (!Array.isArray(v) || v.length === 0 || v.length > 10) return null;
+  const out = v.map((x) => opcionOtro(lista, x));
+  if (out.some((x) => x === null)) return null;
+  return [...new Set(out as string[])];
+};
+
+const RE_GRUPO = /^[A-Za-z0-9ÁÉÍÓÚÜÑáéíóúüñ .-]{1,20}$/;
 const html = (v: string) =>
   v
     .replace(/&/g, "&amp;")
@@ -116,6 +181,45 @@ export const becaController = {
       body.sustentoPrincipal,
     );
 
+    // --- Datos académicos y estudio socioeconómico familiar ---
+    const grupo = unEspacio(texto(body.grupo));
+    const cuatrimestreCursa = opcion(
+      OPCIONES_BECA.cuatrimestreCursa,
+      body.cuatrimestreCursa,
+    );
+    const carrera = unEspacio(texto(body.carrera));
+    const personasDependen = opcion(
+      OPCIONES_BECA.personasDependen,
+      body.personasDependen,
+    );
+    const horasTrabajoSustento = opcion(
+      OPCIONES_BECA.horasTrabajoSustento,
+      body.horasTrabajoSustento,
+    );
+    const tipoTrabajoSustento = opcion(
+      OPCIONES_BECA.tipoTrabajoSustento,
+      body.tipoTrabajoSustento,
+    );
+    const ingresoSustento = opcion(
+      OPCIONES_BECA.ingresoSustento,
+      body.ingresoSustento,
+    );
+    const quienSustenta = unEspacio(texto(body.quienSustenta));
+    const ocupacionSustento = unEspacio(texto(body.ocupacionSustento));
+    const vivienda = opcionOtro(OPCIONES_BECA.vivienda, body.vivienda);
+    const personasCasa = opcion(OPCIONES_BECA.personasCasa, body.personasCasa);
+    const habitaciones = opcionOtro(
+      OPCIONES_BECA.habitaciones,
+      body.habitaciones,
+    );
+    const ubicacionVivienda = opcion(
+      OPCIONES_BECA.ubicacionVivienda,
+      body.ubicacionVivienda,
+    );
+    const bienes = variasOpciones(OPCIONES_BECA.bienes, body.bienes);
+    const nivelColonia = opcion(OPCIONES_BECA.nivelColonia, body.nivelColonia);
+    const transporte = variasOpciones(OPCIONES_BECA.transporte, body.transporte);
+
     const errores: string[] = [];
     if (!RE_NOMBRE.test(nombreCompleto))
       errores.push("Escribe tu nombre completo, iniciando por el nombre.");
@@ -137,10 +241,40 @@ export const becaController = {
     if (!viveCon) errores.push("Indica con quién vives actualmente.");
     if (!sustentoPrincipal)
       errores.push("Indica cuál es tu principal sustento económico.");
+    if (!RE_GRUPO.test(grupo)) errores.push("Escribe tu grupo.");
+    if (!cuatrimestreCursa)
+      errores.push("Selecciona el cuatrimestre que cursas.");
+    if (carrera.length < 3 || carrera.length > 120)
+      errores.push("Escribe el nombre de la carrera que estudias.");
+    if (!personasDependen)
+      errores.push("Indica cuántas personas dependen del ingreso familiar principal.");
+    if (!horasTrabajoSustento)
+      errores.push("Indica cuántas horas a la semana trabaja quien sustenta a la familia.");
+    if (!tipoTrabajoSustento)
+      errores.push("Indica si el trabajo de quien sustenta a la familia es permanente, temporal o desempleado.");
+    if (!ingresoSustento)
+      errores.push("Indica a cuánto ascienden los ingresos mensuales de quien sustenta a la familia.");
+    if (quienSustenta.length < 2 || quienSustenta.length > 100)
+      errores.push("Escribe quién te sustenta económicamente.");
+    if (ocupacionSustento.length < 2 || ocupacionSustento.length > 120)
+      errores.push("Escribe la ocupación de la persona que te sustenta económicamente.");
+    if (!vivienda)
+      errores.push("Indica los datos de la vivienda en la que habitas (si eliges Otro, escribe cuál).");
+    if (!personasCasa)
+      errores.push("Indica cuántas personas habitan en la casa.");
+    if (!habitaciones)
+      errores.push("Indica con cuántas habitaciones cuenta la vivienda (si eliges Otro, escribe cuántas).");
+    if (!ubicacionVivienda)
+      errores.push("Indica si la vivienda está en zona urbana o rural.");
+    if (!bienes) errores.push("Selecciona los bienes que disfrutas.");
+    if (!nivelColonia)
+      errores.push("Indica cómo consideras el nivel de tu colonia.");
+    if (!transporte)
+      errores.push("Selecciona el medio de transporte que usas para acudir a la UTEQ (si eliges Otro, escribe cuál).");
     if (correo && (!RE_CORREO.test(correo) || correo.length > 120))
       errores.push("El correo de contacto no es válido.");
-    if (motivo.length > 1000)
-      errores.push("Los comentarios pueden tener hasta 1000 caracteres.");
+    if (motivo.length < 10 || motivo.length > 1000)
+      errores.push("Cuéntanos por qué solicitas la beca (de 10 a 1000 caracteres).");
     if (body.aceptaRequisitos !== true)
       errores.push(
         "Confirma que entregarás los documentos y la fotografía que pide la convocatoria.",
@@ -190,6 +324,22 @@ export const becaController = {
             actividadExtraclase,
             viveCon,
             sustentoPrincipal,
+            grupo,
+            cuatrimestreCursa,
+            carrera,
+            personasDependen,
+            horasTrabajoSustento,
+            tipoTrabajoSustento,
+            ingresoSustento,
+            quienSustenta,
+            ocupacionSustento,
+            vivienda,
+            personasCasa,
+            habitaciones,
+            ubicacionVivienda,
+            bienes: bienes!,
+            nivelColonia,
+            transporte: transporte!,
           },
         });
         await tx.activityLog.create({

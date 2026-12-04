@@ -272,6 +272,23 @@ model SolicitudBeca {
   actividadExtraclase  Boolean?
   viveCon              String?
   sustentoPrincipal    String?
+  // --- Datos académicos y estudio socioeconómico familiar (formulario oficial) ---
+  grupo                String?
+  cuatrimestreCursa    String?
+  carrera              String?
+  personasDependen     String?
+  horasTrabajoSustento String?
+  tipoTrabajoSustento  String?
+  ingresoSustento      String?
+  quienSustenta        String?
+  ocupacionSustento    String?
+  vivienda             String?
+  personasCasa         String?
+  habitaciones         String?
+  ubicacionVivienda    String?
+  bienes               String[]
+  nivelColonia         String?
+  transporte           String[]
   // El administrador lo marca cuando el alumno entrega documentos y fotografía.
   documentosEntregados Boolean   @default(false)
   estatus        String    @default("Pendiente")

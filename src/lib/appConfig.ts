@@ -22,8 +22,15 @@ export const allowedOrigins: string[] = Array.from(
   ]),
 );
 
+/** En desarrollo, el frontend de Angular puede abrir cualquier puerto de localhost. */
+const esLocalhostDev = (origin: string): boolean =>
+  process.env.NODE_ENV !== "production" &&
+  /^http:\/\/(localhost|127\.0\.0\.1):\d+$/.test(origin);
+
 export const isOriginAllowed = (origin?: string | null): boolean =>
-  !origin || allowedOrigins.includes(origin.replace(/\/+$/, ""));
+  !origin ||
+  allowedOrigins.includes(origin.replace(/\/+$/, "")) ||
+  esLocalhostDev(origin.replace(/\/+$/, ""));
 
 export const corsOriginCallback = (
   origin: string | undefined,
